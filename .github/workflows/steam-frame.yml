@@ -36,6 +36,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19
           v=3.31.6
+          mkdir -p /opt
           cd /tmp
           base=https://github.com/Kitware/CMake/releases/download/v$v
           wget -q "$base/cmake-$v-linux-aarch64.tar.gz" "$base/cmake-$v-SHA-256.txt"
