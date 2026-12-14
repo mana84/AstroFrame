@@ -68,16 +68,68 @@ function Save-Setting([string]$key, [string]$value) {
 }
 Read-Settings
 
+# --- a newer release --------------------------------------------------------------------------
+# The version of AstroQuest this is: what a release has in version.txt next to this file, ""
+# in a copy made from the source.
+function Get-OwnVersion {
+    $file = Join-Path $here "version.txt"
+    if (-not [System.IO.File]::Exists($file)) { return "" }
+    return ([System.IO.File]::ReadAllText($file)).Trim()
+}
+# "0.22", "v0.21.1" and the like as something to compare; $null for anything else.
+function ConvertTo-ReleaseVersion([string]$text) {
+    if ($text -notmatch '^v?(\d+)\.(\d+)(\.(\d+))?$') { return $null }
+    $patch = 0
+    if ($Matches[4]) { $patch = [int]$Matches[4] }
+    return New-Object System.Version([int]$Matches[1], [int]$Matches[2], $patch)
+}
+# Asks GitHub for the latest release while the rest goes on (update_check=0: not at all; a
+# copy made from the source does not ask). What it says is told before the game starts.
+function Start-UpdateCheck {
+    if ((Setting "update_check" "1") -eq "0" -or $null -eq (ConvertTo-ReleaseVersion (Get-OwnVersion))) { return $null }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Add-Type -AssemblyName System.Net.Http
+        $client = New-Object System.Net.Http.HttpClient
+        $client.Timeout = [TimeSpan]::FromSeconds(10)
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd("AstroQuest-launcher")
+        $client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json")
+        return $client.GetStringAsync("https://api.github.com/repos/bigmak94/AstroQuest/releases/latest")
+    } catch { return $null }
+}
+# The line to tell of a newer release than this one, "" where there is none (or no answer
+# within `wait` milliseconds).
+function Get-UpdateNotice($request, [int]$wait = 1500) {
+    if ($null -eq $request) { return "" }
+    try {
+        if (-not $request.Wait($wait)) { return "" }
+        $tag = [string](ConvertFrom-Json $request.Result).tag_name
+    } catch { return "" }
+    $latest = ConvertTo-ReleaseVersion $tag
+    $own = ConvertTo-ReleaseVersion (Get-OwnVersion)
+    if ($null -eq $latest -or $null -eq $own -or $latest -le $own) { return "" }
+    return ("AstroQuest " + $tag.TrimStart("v") + " is out (this is " + (Get-OwnVersion) + "): https://github.com/bigmak94/AstroQuest/releases/latest")
+}
+$updateRequest = Start-UpdateCheck
+
 # The sizes an eye can be drawn at: the console's smaller ones (for a headset with fewer pixels,
 # a Rift S or a Rift), its largest (1440x1536, what a PlayStation 4 Pro draws) and larger ones
 # of that shape.
-$widths = @(816, 960, 1200, 1440, 1800, 2160, 2520, 2880, 3240, 3600)
+$widths = @(816, 960, 1200, 1440, 1800, 2160, 2520, 2880, 3240, 3600, 3960, 4320)
 $consoleHeights = @{ 816 = 870; 960 = 1080; 1200 = 1280 }
 function EyeHeight([int]$width) {
     if ($consoleHeights.ContainsKey($width)) { return $consoleHeights[$width] }
     return [int]([math]::Round(1536.0 * $width / 1440 / 8) * 8)
 }
-$caps = @(120, 90, 80, 72, 60, 45, 40, 36, 30)
+# full: a new frame for every refresh of the headset, as many as the PC can make.
+$caps = @("full", "120", "90", "80", "72", "60", "45", "40", "36", "30")
+# What fps= says: full, or a number of frames a second (10 or more); full where it is neither.
+function Get-FpsSetting {
+    $value = (Setting "fps" "full").Trim().ToLower()
+    $number = 0.0
+    if ($value -ne "full" -and [double]::TryParse($value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$number) -and $number -ge 10) { return $value }
+    return "full"
+}
 # The languages the game has, as Windows names them.
 $gameLanguages = @("en-US", "en-GB", "fr-FR", "fr-CA", "es-ES", "es-419", "de-DE", "it-IT", "nl-NL",
                    "pt-PT", "pt-BR", "ru-RU", "pl-PL", "tr-TR", "sv-SE", "nb-NO", "da-DK", "fi-FI",
@@ -110,7 +162,7 @@ function Get-VrInstructions([string]$runtime) {
     if ($runtime -match 'steamvr|steamxr') {
         return @(
             "Start SteamVR and check that the headset is ready (an Index: with its base stations). Virtual Desktop is not needed."
-            "Set the headset to 120 Hz in SteamVR's Video settings for the game's own 60 frames a second (90 Hz gives 45)."
+            "Choose the headset's refresh rate in SteamVR's Video settings: the game makes a frame for every refresh (Full in the window at the start), or 60 frames a second at 120 Hz."
             "The DualSense: connect it to THIS PC by USB or Bluetooth. It keeps its motion sensors, touchpad and rumble."
             "If launching through a Steam shortcut, disable Steam Input for that shortcut so the emulator can read the DualSense."
             "SteamVR does not track bare hands: the gamepad in the game stays in front of you and turns with its own sensors."
@@ -177,7 +229,9 @@ function Show-Form($form) {
 # game= in the settings names one that is elsewhere (its eboot.bin, its folder or its package),
 # and when none is found a window asks where it is.
 $gamesFolder = Join-Path $root "games"
-$madeFor = "CUSA12392"
+# The game's releases AstroQuest is made for: the European one, and the American one (issue
+# #35). The emulator tells their builds apart from inside.
+$madeFor = @("CUSA12392", "CUSA12431")
 # The longest path of a file inside that game: the emulator cannot open a file whose whole path
 # is longer than 259 characters.
 $longestInside = 126
@@ -253,7 +307,7 @@ function Find-Game([string]$top) {
         if ($folder -match '-(UPDATE|patch|mods)$') { continue }
         $eboot = [System.IO.Path]::Combine($folder, "eboot.bin")
         if (-not [System.IO.File]::Exists($eboot)) { continue }
-        if ((Get-GameInfo $eboot)["TITLE_ID"] -eq $madeFor) { return $eboot }
+        if ($madeFor -contains (Get-GameInfo $eboot)["TITLE_ID"]) { return $eboot }
         if ($null -eq $first) { $first = $eboot }
     }
     return $first
@@ -726,7 +780,7 @@ function Show-Menu {
 
     # Frame rate.
     $label = New-Object System.Windows.Forms.Label
-    $label.Text = "Frames a second, at most"
+    $label.Text = "Frames a second"
     $label.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
     $label.SetBounds(16, $y, 250, 20)
     $form.Controls.Add($label)
@@ -751,20 +805,19 @@ function Show-Menu {
     $fps.Name = "fps"
     $fps.DropDownStyle = "DropDownList"
     foreach ($cap in $caps) {
-        $text = "$cap"
-        if ($cap -eq 60) { $text = "60 (the console's own)" }
+        $text = "at most $cap"
+        if ($cap -eq "full") { $text = "Full: the headset's refresh rate" }
+        if ($cap -eq "60") { $text = "at most 60 (the console's own)" }
         [void]$fps.Items.Add($text)
     }
-    $fps.SetBounds(16, $y, 200, 26)
-    $current = 0
-    [void][int]::TryParse((Setting "fps" "60"), [ref]$current)
-    $index = [array]::IndexOf($caps, $current)
-    if ($index -lt 0) { $index = [array]::IndexOf($caps, 60) }
+    $fps.SetBounds(16, $y, 250, 26)
+    $index = [array]::IndexOf($caps, (Get-FpsSetting))
+    if ($index -lt 0) { $index = 0 }
     $fps.SelectedIndex = $index
     $form.Controls.Add($fps)
     $y += 32
     $fpsText = New-Object System.Windows.Forms.Label
-    $fpsText.Text = "A frame lasts a whole number of the headset's refreshes: at 120 Hz, 120, 60, 40 or 30 frames a second; at 90 Hz, 90, 45 or 30; at 80 Hz, 80 or 40. Choose 120 Hz for 60 frames a second. Set it in SteamVR Video settings for an Index, or Virtual Desktop Streaming settings for a Quest."
+    $fpsText.Text = "Full: a new frame for every refresh of the headset (90 at 90 Hz), as many as the PC can make. With a limit a frame lasts a whole number of refreshes: at 120 Hz, 120, 60, 40 or 30; at 90 Hz, 90, 45 or 30. If Full judders, choose 60 at 120 Hz. The refresh rate is set in SteamVR's Video settings or Virtual Desktop's Streaming settings."
     $fpsText.SetBounds(16, $y, 530, 84)
     $form.Controls.Add($fpsText)
     $y += 88
@@ -879,15 +932,15 @@ Say ("The game: " + $game)
 $info = Get-GameInfo $game
 if ($info.Count -eq 0) {
     Say "sce_sys\param.sfo is missing next to it: this is not a complete copy of the game, and the emulator may not know it." "Yellow"
-} elseif ($info["TITLE_ID"] -ne $madeFor) {
-    Say ("This is " + $info["TITLE"] + ", " + $info["TITLE_ID"] + ". AstroQuest is made for ASTRO BOT Rescue Mission in its European release, " + $madeFor + ": its fixes for the game's speed and picture do not apply to another, and it may not run.") "Yellow"
+} elseif ($madeFor -notcontains $info["TITLE_ID"]) {
+    Say ("This is " + $info["TITLE"] + ", " + $info["TITLE_ID"] + ". AstroQuest is made for ASTRO BOT Rescue Mission in its European or American release, " + ($madeFor -join " or ") + ": its fixes for the game's speed and picture do not apply to another, and it may not run.") "Yellow"
 } elseif (@("01.00", "01.04") -notcontains $info["APP_VER"]) {
     # (What decides is the executable itself, which the emulator looks at as it loads it and
     # names below; what the game says its version is can be wrong.)
     Say ("This copy of the game says it is version " + $info["APP_VER"] + ". AstroQuest knows versions 01.00 and 01.04 from inside: another plays in slow motion where frames take long, and at the console's resolution.") "Yellow"
 }
 $gameFolder = [System.IO.Path]::GetDirectoryName($game)
-if ($info["TITLE_ID"] -eq $madeFor -and -not [System.IO.File]::Exists([System.IO.Path]::Combine($gameFolder, "sce_module", "libc.prx"))) {
+if ($madeFor -contains $info["TITLE_ID"] -and -not [System.IO.File]::Exists([System.IO.Path]::Combine($gameFolder, "sce_module", "libc.prx"))) {
     [void](Show-Box ("This is not a complete copy of the game:`n" + $gameFolder + "`n`nParts that every copy has are missing (sce_module\libc.prx for one). A folder with only an update of the game in it looks like this: an update holds the files it changed and no more. Put the update's files over a copy of the whole game, or use the game without its update.") "OK" "Warning")
     exit 1
 }
@@ -937,9 +990,14 @@ if ($fovSetting -ne "100") { $env:SHADPS4_VR_FOV = $fovSetting }
 # fov_of: what fov is a percent of. headset: what the headset being worn shows, all of it at 100
 # (the emulator asks the headset as it starts). psvr: a PlayStation VR's, as the game was made.
 if ((Setting "fov_of" "headset") -ne "psvr") { $env:SHADPS4_VR_FOV_OF = "headset" }
-# fps: the most frames a second. (pace, the older way to say it: refreshes of the headset a
-# frame is given, 1 or more.)
-$env:SHADPS4_VR_FPS_CAP = Setting "fps" "60"
+# fps: full, a new frame for every refresh of the headset; or the most frames a second. (pace,
+# the older way to say it: refreshes of the headset a frame is given, 1 or more.)
+if ((Get-FpsSetting) -eq "full") {
+    $env:SHADPS4_VR_PACE = "1"
+    $env:SHADPS4_VR_FASTEST_PACE = "1"
+} else {
+    $env:SHADPS4_VR_FPS_CAP = Get-FpsSetting
+}
 $pace = Setting "pace" ""
 if ($pace -eq "1") { $env:SHADPS4_VR_FASTEST_PACE = "1"; $env:SHADPS4_VR_FPS_CAP = "" } elseif ($pace -ne "" -and $pace -ne "2") { $env:SHADPS4_VR_PACE = $pace }
 if ((Setting "headset" "1") -eq "0") { $env:SHADPS4_OPENXR = "0" }
@@ -957,7 +1015,8 @@ foreach ($pair in $extraEnv) {
 # --- what is there ----------------------------------------------------------------------------
 Say "ASTRO BOT Rescue Mission - PC VR" "Cyan"
 if ($env:SHADPS4_TITLE_EYE_WIDTH) {
-    Say ("Each eye up to " + $env:SHADPS4_TITLE_EYE_WIDTH + " x " + (EyeHeight ([int]$env:SHADPS4_TITLE_EYE_WIDTH)) + ", at most " + $env:SHADPS4_VR_FPS_CAP + " frames a second.")
+    $rate = $(if ($env:SHADPS4_VR_PACE -eq "1") { "a frame for every refresh of the headset." } else { "at most " + $env:SHADPS4_VR_FPS_CAP + " frames a second." })
+    Say ("Each eye up to " + $env:SHADPS4_TITLE_EYE_WIDTH + " x " + (EyeHeight ([int]$env:SHADPS4_TITLE_EYE_WIDTH)) + ", " + $rate)
 }
 $runtime = ""
 if ($env:XR_RUNTIME_JSON) {
@@ -994,12 +1053,17 @@ Say "Where the game wants you to blow: into the headset's microphone, or hold th
 Say "(X and Y together on VR controllers)."
 Say "With VR controllers, or a gamepad that has no touchpad, the touchpad is on buttons:"
 Say "  right trigger (R2): press it and hold (water, guns)"
-Say "  right grip (R1): swipe forward (hook, throwing stars, chests)"
+Say "  right grip (R1): swipe forward (hook, throwing stars, chests); R1 does it on a DualSense too"
 Say "  left trigger (L2): pull back, let go to shoot (the catapult at the end of a level)"
 Say "  right stick: a finger on it, for anything else"
 Say "Both sticks of VR controllers pressed in reset the view."
 Say "Close the game's window to quit."
 Say ""
+$notice = Get-UpdateNotice $updateRequest
+if ($notice -ne "") {
+    Say $notice "Green"
+    Say ""
+}
 # The emulator asks Windows for about 14 GB at once (the console's memory, and what the larger
 # pictures take). Where Windows cannot promise that much, the emulator stops as it starts.
 $memoryShort = $false
@@ -1018,6 +1082,37 @@ $log = Join-Path $logDir "shad_log.txt"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 if (Test-Path $log) { Copy-Item $log (Join-Path $logDir "shad_log.prev.txt") -Force }
 
+# What Windows wrote down about a program that ended by a fault since a moment: the part of it
+# (or of the graphics driver, or of the headset's software) the fault happened in. When Windows
+# ends a program on the spot (code -1073740791, a failed check inside some part), nothing the
+# emulator writes itself can say that. Windows writes its record a moment after the end.
+function Get-CrashRecord([string]$program, [datetime]$since, [int]$tries = 8) {
+    for ($try = 0; $try -lt $tries; $try++) {
+        $records = @()
+        try {
+            $records = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since } -ErrorAction Stop)
+        } catch { }
+        foreach ($record in $records) {
+            $fields = $record.Properties
+            if ($fields.Count -ge 8 -and "$($fields[0].Value)" -ieq $program) {
+                return [pscustomobject]@{
+                    Module = "$($fields[3].Value)"; ModuleVersion = "$($fields[4].Value)"
+                    Code = "$($fields[6].Value)"; Offset = "$($fields[7].Value)"
+                }
+            }
+        }
+        if ($try + 1 -lt $tries) { Start-Sleep -Milliseconds 500 }
+    }
+    return $null
+}
+
+# The record, as a line for the player and for whoever reads a report.
+function Format-CrashRecord($record) {
+    if ($null -eq $record) { return "" }
+    return ("Windows recorded where it stopped: in " + $record.Module + " (version " + $record.ModuleVersion +
+        "), at " + $record.Offset + ", with code " + $record.Code + ".")
+}
+
 # (In this console, with what it prints kept out of the way: a window style given here would
 # also be the game window's.)
 $startedAt = Get-Date
@@ -1028,6 +1123,8 @@ $process = Start-Process -FilePath $emulator -ArgumentList @("-g", "`"$game`"") 
 $null = $process.Handle
 $position = 0
 $shown = @{}
+# An assert says what failed on the line after its own ("Assertion Failed!" and then why).
+$criticalGoesOn = $false
 function Show-Log {
     if (-not (Test-Path $log)) { return }
     try {
@@ -1040,6 +1137,13 @@ function Show-Log {
         while ($true) {
             $line = $reader.ReadLine()
             if ($null -eq $line) { break }
+            if ($script:criticalGoesOn) {
+                $script:criticalGoesOn = $false
+                if ($line.Length -gt 0 -and -not $line.StartsWith("[")) {
+                    if (-not $shown.ContainsKey($line)) { $shown[$line] = 1; Say ("    " + $line) "Red" }
+                    continue
+                }
+            }
             if ($line -match '^\[Core\.Vr\] <(Info|Warning)> \([^)]*\) \S+ (?:\w+: )?(.*)$') {
                 $warning = $Matches[1] -eq "Warning"
                 $text = $Matches[2]
@@ -1057,15 +1161,16 @@ function Show-Log {
                 Say ("  " + $Matches[1])
             } elseif ($line -match '^\[Input\] <Warning> \([^)]*\) \S+ (?:\w+: )?(Controller .*)$') {
                 Say ("  " + $Matches[1]) "Yellow"
-            } elseif ($line -match '^\[Core\] <Info> \([^)]*\) \S+ (?:\w+: )?(CUSA12392 in a build .*|The title draws at up to .*|The scene is drawn at .*|Frames are given .*|The console.s language: .*)$') {
+            } elseif ($line -match '^\[Core\] <Info> \([^)]*\) \S+ (?:\w+: )?(CUSA\d+ in a build .*|The title draws at up to .*|The scene is drawn at .*|No larger picture .*|Frames are given .*|The console.s language: .*)$') {
                 Say ("  " + $Matches[1])
-            } elseif ($line -match '^\[Core\] <Warning> \([^)]*\) \S+ (?:\w+: )?(This build of CUSA12392 .*)$') {
+            } elseif ($line -match '^\[Core\] <Warning> \([^)]*\) \S+ (?:\w+: )?(This build of CUSA\d+ .*)$') {
                 Say ("  " + $Matches[1]) "Yellow"
             } elseif ($line -match '^\[Lib\.AudioIn\] <(Info|Warning)> \([^)]*\) \S+ (?:\w+: )?(Microphone: .*)$') {
                 if ($Matches[1] -eq "Warning") { Say ("  " + $Matches[2]) "Yellow" } else { Say ("  " + $Matches[2]) }
             } elseif ($line -match '<Critical>.*?: (.*)$') {
                 $text = $Matches[1]
                 if (-not $shown.ContainsKey($text)) { $shown[$text] = 1; Say ("  ! " + $text) "Red" }
+                $script:criticalGoesOn = $text.EndsWith("!")
             }
         }
         $script:position = $stream.Position
@@ -1080,11 +1185,28 @@ Show-Log
 Say ""
 if ($null -ne $process.ExitCode -and $process.ExitCode -ne 0) {
     Say ("The emulator ended with code " + $process.ExitCode + ". Its log is $log") "Yellow"
+    if (@($shown.Keys | Where-Object { $_ -match 'Device lost|DeviceLost' }).Count -gt 0) {
+        Say "The graphics card stopped answering, and Windows started its driver again. That happens when the card has too much to do for too long, or runs out of its own memory: choose a smaller resolution in the launcher, close other programs that use the graphics card, and keep its driver up to date."
+    }
     if ($process.ExitCode -eq -1073741515) {
         Say "Windows could not find a file the emulator needs: most likely the Microsoft Visual C++ runtime (64-bit) is not installed. Its installer: https://aka.ms/vs/17/release/vc_redist.x64.exe"
     }
     if ($memoryShort -and ((Get-Date) - $startedAt).TotalSeconds -lt 30) {
         Say "It stopped as it started, and Windows was short of memory then (see above): close other programs and start again."
+    }
+    # Kept beside the log, so that it comes along when the log is sent to somebody.
+    $crashNote = Join-Path $logDir "windows-error.txt"
+    [System.IO.File]::Delete($crashNote)
+    # (An end the emulator saw to itself, with a message in its log, leaves no record: not
+    # worth waiting four seconds for.)
+    $record = Get-CrashRecord "shadps4.exe" $startedAt $(if ($shown.Count -gt 0) { 2 } else { 8 })
+    if ($null -ne $record) {
+        $line = Format-CrashRecord $record
+        Say $line "Yellow"
+        try { [System.IO.File]::WriteAllText($crashNote, "The emulator ended with code " + $process.ExitCode + ". " + $line + "`r`n") } catch { }
+        Say "If you report this, attach windows-error.txt from the log's folder along with the log."
+    } elseif ($process.ExitCode -eq -1073740791 -and $shown.Count -eq 0) {
+        Say "Windows ended it on a failed check inside one of its parts (the emulator's own, the graphics driver's or the headset software's) and kept no record of which."
     }
     Read-Host "Press Enter to close"
 } else {

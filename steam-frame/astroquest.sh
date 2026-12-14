@@ -57,7 +57,7 @@ data=$(setting data "${XDG_DATA_HOME:-$HOME/.local/share}/AstroQuest")
 mkdir -p "$data/user/log" "$data/games" || { say "cannot create $data"; exit 1; }
 
 find_game() {
-    local wanted dir
+    local wanted dir serial
     wanted=$(setting game)
     if [[ -n "$wanted" ]]; then
         [[ -d "$wanted" ]] && wanted="$wanted/eboot.bin"
@@ -65,14 +65,17 @@ find_game() {
         say "game=$wanted is not there; looking in the games folders"
     fi
     for dir in "$here/games" "$data/games" "$HOME/AstroQuest/games"; do
-        [[ -f "$dir/CUSA12392/eboot.bin" ]] && { printf '%s' "$dir/CUSA12392/eboot.bin"; return; }
+        for serial in CUSA12392 CUSA12431; do
+            [[ -f "$dir/$serial/eboot.bin" ]] && { printf '%s' "$dir/$serial/eboot.bin"; return; }
+        done
     done
-    # Any folder holding the game, whatever it is called.
+    # Any folder holding the game, whatever it is called, also one level too deep (a CUSA12392
+    # inside a CUSA12392). An update has the game's serial too, and is not the game.
     local sfo
     for dir in "$here/games" "$data/games" "$HOME/AstroQuest/games"; do
-        for sfo in "$dir"/*/sce_sys/param.sfo; do
-            [[ -f "$sfo" ]] || continue
-            if grep -aq CUSA12392 "$sfo" && [[ -f "$(dirname "$(dirname "$sfo")")/eboot.bin" ]]; then
+        for sfo in "$dir"/*/sce_sys/param.sfo "$dir"/*/*/sce_sys/param.sfo; do
+            [[ -f "$sfo" && "$sfo" != *-UPDATE/* ]] || continue
+            if grep -aqE 'CUSA12392|CUSA12431' "$sfo" && [[ -f "$(dirname "$(dirname "$sfo")")/eboot.bin" ]]; then
                 printf '%s' "$(dirname "$(dirname "$sfo")")/eboot.bin"
                 return
             fi
@@ -82,11 +85,17 @@ find_game() {
 
 game=$(find_game)
 if [[ -z "$game" ]]; then
-    say "No game found. Put the folder CUSA12392 (the one with eboot.bin in it) into one of"
+    say "No game found. Put the folder CUSA12392 (or CUSA12431, the American release; the one"
+    say "with eboot.bin in it) into one of"
     say "  $here/games"
     say "  $data/games"
     say "  $HOME/AstroQuest/games"
     say "or name it with game= in settings.txt."
+    for package in "$here/games"/*.pkg "$data/games"/*.pkg "$HOME/AstroQuest/games"/*.pkg; do
+        [[ -f "$package" ]] || continue
+        say "$package is a package, which has to be unpacked on a PC first."
+        break
+    done
     exit 1
 fi
 game_dir=$(dirname "$game")
@@ -97,7 +106,7 @@ if [[ ! -f "$game_dir/sce_sys/param.sfo" ]]; then
 fi
 if [[ ! -f "$game_dir/sce_module/libc.prx" ]]; then
     say "$game_dir is not a complete copy of the game (sce_module/libc.prx is missing)."
-    say "An update alone is not the game: put it beside the game as CUSA12392-UPDATE."
+    say "An update alone is not the game: put it beside the game as $(basename "$game_dir")-UPDATE."
     exit 1
 fi
 

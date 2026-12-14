@@ -16,9 +16,10 @@ runtime is the PC's active one.
    select **Set SteamVR as OpenXR Runtime**. The launcher uses the active runtime without
    changing it. An `XR_RUNTIME_JSON` environment variable overrides that selection; remove
    a Virtual Desktop or simulator override before launching with SteamVR.
-2. Set the Index refresh rate to **120 Hz** in SteamVR's Video settings. Keep `fps=60`
-   in `pc-vr\settings.txt` for the console's frame rate. At 90 Hz the default runs at 45
-   frames a second, at 80 Hz at 40, and at 144 Hz at 48.
+2. Choose the Index refresh rate in SteamVR's Video settings. The game makes a frame for
+   every refresh by default (`fps=full`, "Full" in the launcher's window), as many as the PC
+   can: 90 at 90 Hz. With a limit instead (`fps=60`), a frame lasts a whole number of
+   refreshes: 120 Hz gives the console's 60, 90 Hz 45, 80 Hz 40, 144 Hz 48.
 3. Connect the **DualSense to the PC** by USB or Bluetooth. Buttons, touchpad, gyro,
    rumble and light bar use the existing gamepad path. If you add a Steam shortcut, disable
    **Steam Input for that shortcut** so Steam does not replace it with a virtual Xbox pad.
@@ -52,8 +53,8 @@ the PSVR default until the next game start; legacy caches without an identity ar
 The second way to play (the first, the app that runs on the headset itself, is in
 `README-QUEST-VR.md`): the emulator runs on this PC, and the picture goes to the Quest 3 the
 way any PC VR game does, through Virtual Desktop. The PC has far more to give than the
-headset: the game runs at the console's own 60 frames a second with the console's
-multisampling, and draws far larger than the console ever did: 2880x3072 an eye by default,
+headset: the game makes a frame for every refresh of the headset where the PC keeps up (or
+the console's own 60 frames a second, by the setting), with the console's multisampling, and draws far larger than the console ever did: 2880x3072 an eye by default,
 four times the pixels of its largest size (1440x1536, what a PlayStation 4 Pro uses), chosen
 in a small window at every start.
 
@@ -75,8 +76,10 @@ in a small window at every start.
    not), with its own OpenXR runtime, VDXR, as the PC's OpenXR runtime (Streamer window,
    Options). It is, on this PC.
 3. In the headset, start **Virtual Desktop** and connect to the PC. In its Streaming settings
-   the frame rate to pick is **120**: the game then draws 60 frames a second and each is
-   shown for two refreshes, as on a PlayStation VR. (At 90 it draws 45, at 72 36: see "Speed".)
+   pick the frame rate, **90** or **120**: the game draws a new frame for every refresh, as
+   many as the PC can make ("Full" in the launcher's window, the default). If that judders,
+   choose 60 frames a second there with 120 here: each frame is then shown for two refreshes,
+   as on a PlayStation VR. (See "Speed".)
 4. On the desktop you now see in the headset, start **`Play Astro Bot VR.bat`** (in this
    folder). It looks for the game in the `games` folder next to it, up to three folders
    down: an unpacked game (a folder with `eboot.bin` in it) or a `.pkg` package, which it
@@ -84,7 +87,7 @@ in a small window at every start.
    from a dump can be unpacked, not an encrypted one from the PlayStation Store). When it
    finds neither, a window asks where the game is, and what is chosen there is kept as
    `game=` in the settings. A small window comes up next: the **resolution** of each eye (a slider, from the
-   console's 1440x1536 up to 3600x3840), the **most frames a second**, the **language of the
+   console's 1440x1536 up to 4320x4608), the **frames a second** (Full, or a limit), the **language of the
    game** (Windows' own, or one of the game's 28), and the **field of
    view**; Play starts the game with them (they are kept in `pc-vr\settings.txt`; untick "Show
    this window at every start" to go without it). A console window then says what is found
@@ -139,7 +142,9 @@ In the game:
     pull, let go. It also pulls on the hook's rope.
 
   The game has no use for these buttons while it is played, and is still told of them (a few
-  of its menus have). Besides them, the right stick is a finger on the pad, for anything
+  of its menus have). **R1 swipes forward on a DualSense too** (issue #43): the throwing stars
+  of the last boss want swipes faster than a thumb makes them on the pad. A finger on the pad
+  comes first. Besides them, the right stick is a finger on the pad, for anything
   else: it comes down behind the pad's middle, is dragged the way the stick is pushed, and
   lifts where the stick was let go; the Back / View button presses the pad. The right stick
   does that with a DualSense as well while nothing touches its pad. (A stick that drifts,
@@ -177,6 +182,11 @@ Every start begins at the standard place, because the game's first screen needs 
 controller there: PS + △ brings it to yours afterwards. The PS button pressed and let go by
 itself still resets the view. With tracked hands, the hands say where the gamepad is as
 long as they are seen; your own place counts while they are not.
+
+Steam, while it runs, takes some PS button chords for itself, PS + △ among them, even for a
+game whose Steam Input is off: the controller then seems to disconnect until the game is
+started again (#34). In Steam's Settings > Controller, "Show Advanced Settings", turn off
+**Guide Button Focuses Steam** and **Enable Guide Button Chords for Controllers**.
 
 ### With the headset's own controllers
 
@@ -223,8 +233,11 @@ says what they say as they say it, and is then the one that plays.
 The emulator knows two builds of the game's executable from inside: the one on the disc
 (1.00) and the last update (1.04). It tells them apart by what the executable holds when it
 is loaded, not by what a package's name or `param.sfo` says, and the console window names
-the one it found (`CUSA12392 in a build known from inside: ...`). Any other build is left to
-itself: it plays at the console's sizes, and in slow motion where frames take long.
+the one it found (`CUSA12392 in a build known from inside: ...`). The American release
+(CUSA12431) is looked into the same way (#35): where its executable is one of those two
+inside, it has the same fixes. Any other build is left to itself: it plays at the console's
+sizes, and in slow motion where frames take long. Saves are kept by release: the American
+one's are in `pc-vr\user\home\1000\savedata\CUSA12431`.
 
 - **A copy of the game that has the update in it** (one package, or one folder): put it in
   `games` as it is. Keep the whole folder together: an updated `eboot.bin` alone in an
@@ -293,12 +306,13 @@ is optional.
 
 | Setting | Meaning |
 | --- | --- |
-| `resolution=2880` | the width of each eye's picture: `816`, `960`, `1200` (the console's smaller sizes, kept to: for a headset with fewer pixels, such as a Rift S), `1440` (the console's largest), `1800`, `2160`, `2520`, `2880` (default), `3240`, `3600`; or `game` for the console's sizes chosen by the game. From `1440` up the game draws a step smaller by itself while the graphics card falls behind |
+| `resolution=2880` | the width of each eye's picture: `816`, `960`, `1200` (the console's smaller sizes, kept to: for a headset with fewer pixels, such as a Rift S), `1440` (the console's largest), `1800`, `2160`, `2520`, `2880` (default), `3240`, `3600`, `3960`, `4320`; or `game` for the console's sizes chosen by the game. From `1440` up the game draws a step smaller by itself while the graphics card falls behind |
 | `dynamic=0` | hold the game to the chosen size even where the graphics card falls behind |
-| `fps=60` | the most frames a second: `120`, `90`, `80`, `72`, `60` (default), `45`, `40`, `36`, `30`; what the headset's refresh rate allows (see "Speed"; `80` for a Rift S at its 80 Hz) |
+| `fps=full` | `full` (default): a new frame for every refresh of the headset, as many as the PC can make; or the most frames a second: `120`, `90`, `80`, `72`, `60`, `45`, `40`, `36`, `30`, what the headset's refresh rate allows (see "Speed"; `80` for a Rift S at its 80 Hz) |
 | `fov=100` | how much of the headset's field of view the game draws, 70 to 100 percent: 100 fills all of it; less puts the same pixels over fewer degrees, sharper, with a dark border |
 | `fov_of=psvr` | `fov` is a percent of a PlayStation VR's field of view (100 by 103 degrees an eye, what the game was made for) instead of the headset's own (`fov_of=headset`, the default) |
 | `menu=0` | no window with the main settings at the start |
+| `update_check=0` | the launcher does not ask GitHub whether a newer release is out (it asks once at every start, and says so in its window when there is one) |
 | `desktop_view=spectator` | one complete eye on the monitor; `combined` adds the other eye's peripheral strip; default `stereo` keeps both eyes side by side. Does not change the headset view |
 | `desktop_crop=1` | scale Single eye or Combined eyes to the desktop width, cropping the top/bottom if needed; default `0` preserves the complete image. Stereo and headset output are unchanged |
 | `sharpen=0.3` | sharpening of the picture on its way out, 0 to 1. Virtual Desktop has its own on top |
@@ -338,8 +352,8 @@ has the 14 rescued bots.
 
 | | PlayStation 4 | Quest 3 on its own (app 0.7) | PC through Virtual Desktop |
 | --- | --- | --- | --- |
-| Frames a second | 60 | 30 in the levels, 45 in light scenes | 60 (at 120 Hz), up to 120 by the setting |
-| Scene size per eye | 960x1080 to 1440x1536 | 816x870 to 1200x1280 | up to 2880x3072 (default), 3600x3840 at most |
+| Frames a second | 60 | 30 in the levels, 45 in light scenes | the headset's refresh rate (90 at 90 Hz) where the PC keeps up, or 60 at 120 Hz by the setting |
+| Scene size per eye | 960x1080 to 1440x1536 | 816x870 to 1200x1280 | up to 2880x3072 (default), 4320x4608 at most |
 | Edges | multisampled | smoothed by a filter | multisampled |
 | Head movement | 120 Hz, reprojected | 90 Hz, reprojected | the stream's rate, reprojected in the headset |
 | Field of view per eye | PlayStation VR's, 100 by 103 degrees | PlayStation VR's (85% of it from app 0.9 on) | the headset's own, all of it (the simulated Quest 3: 94 by 99 degrees) |
@@ -379,18 +393,21 @@ for 60 pictures a second or fewer (a 60 Hz stream, or Virtual Desktop's Synchron
 making up every other picture itself), the game is given one refresh for a frame instead of
 two, which keeps it at 60.
 
-**More than 60 frames a second** (`fps` above 60): the game may draw a frame for every picture of
-the headset. A frame takes this PC 9 to 11 ms whatever the scene (it is the emulator's
-processor work that takes the time; the graphics card is busy 13% of it), so 72, 80 and
-90 Hz are within reach and 120 is not: there the emulator tries once, finds that frames do
-not fit, and stays with every other picture (it tries again every ten minutes; a try is a
-few seconds of uneven frames). With the simulated headset at 90 Hz the walk through the
-first level held 90 frames a second throughout. The same scripted walk, played at 60 and at
-90 frames a second (`tools/pc-rate-compare.sh`), does the same things at the same moments:
-the game's own time step follows the frame rate. What does not are the few things the game
-counts in frames: an animated sign in the level runs half as fast again at 90. That, and
-that nothing but the first level was compared, is why it is a setting and not the way
-things are: 120 Hz with the game's own 60 frames is what the game was made for.
+**More than 60 frames a second** (`fps=full`, the default since 0.23, or `fps` above 60): the
+game draws a frame for every picture of the headset where it can. With `full` the pace stays
+at one refresh a frame whatever happens (only the size of the picture follows the graphics
+card), as evertec82's fork has it, which players found smoother than 60 frames shown twice
+each; with a number above 60 the emulator falls back to every other picture where frames do
+not fit, and tries again later (every ten minutes; a try is a few seconds of uneven frames).
+A frame takes this PC 9 to 11 ms whatever the scene (it is the emulator's processor work that
+takes the time; the graphics card is busy 13% of it), so 72, 80 and 90 Hz are within reach and
+120 is not: at 120 Hz with `full`, frames come every one or two refreshes as they fall, which
+judders; `fps=60` (60 at 120 Hz in the window) is steady there. With the simulated headset at
+90 Hz the walk through the first level held 90 frames a second throughout. The same scripted
+walk, played at 60 and at 90 frames a second (`tools/pc-rate-compare.sh`), does the same things
+at the same moments: the game's own time step follows the frame rate. What does not are the
+few things the game counts in frames: an animated sign in the level runs half as fast again at
+90, and the soccer robots of 2-2 had to be taught the console's frames (0.22).
 
 **Hitches**: in play the longest wait for a frame is 20 to 25 ms (a frame is 16.7); where
 scenes change (the title, the map, a level loading) single waits of 50 to 235 ms happen, six
@@ -469,6 +486,124 @@ Things that had to be right, for whoever works on this again:
   Desktop has its own only while it streams to the headset, and names the PC's until then.
   Every port plays on a device of its own, never on "the default device" as such (see
   "Fixed and added in 0.19").
+
+## Fixed in 0.25 (2026-11-26)
+
+- **Jump streaks, landing dust and other effects in one eye only** (issue #18). It happens
+  with version 1.00 of the game and not with its last update, 1.04. Version 1.00 leaves these
+  effects out of an eye's picture towards the side that eye sees less far to, whenever its
+  view is wider to one side than to the other: on the left of the view only the left eye had
+  them, on the right only the right eye. A PlayStation VR's view is nearly even (50.4 and 49.8
+  degrees), so the console never showed it; a Quest 3's is 54 degrees outwards and 40 inwards,
+  an Index's 57 and 46. With version 1.00 the emulator now tells the game that the headset
+  shows as far inwards as outwards: the game draws each eye's picture wider than the headset
+  shows (124% as wide for a Quest 3), and the headset shows the part it has. The same pixels
+  then cover more degrees from left to right, so the picture is a little softer that way: one
+  step up in the launcher's resolution makes up for it. The log says so when it applies
+  ("This version of the title leaves effects out of an eye whose view is wider to one
+  side"). With the 1.04 update nothing changes. `env=SHADPS4_TITLE_EVEN_VIEW=0` in
+  `settings.txt` turns it off.
+- **A crash in the game's animation code that came back at the same place on one PC** (issue
+  #40, in the intro). When the game reads a file, Windows copies the bytes into the game's
+  memory itself; if the emulator's graphics thread is watching a page of that memory at that
+  moment (memory a texture was made from earlier), Windows' copy stops there without telling
+  the emulator, and the game went on with whatever the memory held before. Such a read is now
+  noticed and finished by the emulator ("A read of ... ended after ...: the rest is read
+  again and copied in" in the log). The headset's system does the same, so this applies
+  there too (issue #55 may be it).
+- **The emulator stopped at every start, before the game drew anything** (issue #56, seen on a
+  Quest 3S; the PC had it too). The emulator keeps the layout of its debug windows in
+  `user\imgui.ini`. When two threads saved that file at the same moment (the save made as
+  the emulator ends, and the one made a few seconds after a change), their two copies came
+  out mixed together, and at the next start the debugging library refused the file's
+  repeated entries and stopped the emulator ("DockContextFindNodeByID" in the log). Saves now
+  wait for each other, and a file that already has repeats is read without them and saved
+  again clean ("imgui.ini named ... a second time" in the log). Deleting `imgui.ini` was the
+  way out before 0.25; it is still harmless.
+
+## Fixed and added in 0.24 (2026-11-14)
+
+- **When Windows ends the emulator on the spot** (code -1073740791, issue #46), the launcher
+  now says where. Windows does that when a check fails inside the emulator, the graphics
+  driver or the headset's software, and the emulator gets no chance to write the reason into
+  its own log. Windows keeps a record of the part it happened in: the launcher reads it,
+  shows it, and writes it to `pc-vr\user\log\windows-error.txt`, to attach to a report along
+  with `shad_log.txt`.
+- **The launcher under Proton** (issue #48): see "Linux, through Proton, as reported".
+- **At 40 frames a second and below, the game's physics take each time step in two halves**
+  (issue #42, found on the Quest; see "App 0.24" in `README-QUEST-VR.md`): what Astro throws
+  could pass through a thin target between two looks of the physics. Nothing changes at 45
+  frames a second and above.
+
+## Fixed and added in 0.23 (2026-10-21)
+
+From [evertec82's fork](https://github.com/evertec82/AstroQuest) (issue #30), which players
+found to run better on strong PCs:
+
+- **The white lines across the title and the ragged letters on NVIDIA cards.** The game
+  draws into pictures of one colour sample with a depth buffer of several, which NVIDIA's
+  driver keeps; there a pixel on the edge two triangles of a quad share was blended by both,
+  and every glowing or see-through quad (the title's light, the sky's cloud sheets) showed a
+  thin bright line along its diagonal, in each eye at its own place. Such draws now give each
+  colour sample to one triangle only (VK_NV_coverage_reduction_mode). And the values a pixel
+  shader reads were taken at the pixel's middle where the console takes them inside the
+  triangle (its centroid) or at each sample: at the edges of letters that read the font's
+  picture outside the letter, the speckled outlines of the menus' texts.
+- **A frame for every refresh, the new default** (`fps=full`, "Full" in the launcher's
+  window): the game draws as many frames as the headset shows, and is never put back to a
+  frame every other refresh, which players found judders more than an odd late frame. Only the
+  size of the picture follows the graphics card; a PC whose frames take longer than a refresh
+  for want of processor time still grows to the size it was given, as long as the GPU has
+  room. `fps=60` at 120 Hz is the console's own pace, as before. On this PC (Ryzen 7 9800X3D,
+  RTX 5070 Ti) with the simulated headset: the title held 90 frames a second at 90 Hz and 119
+  at 120 Hz, the way into the first level 112 to 117 at 120 Hz, all at 2880x3072 an eye.
+- **Frames flipped sooner**: the emulator looks for a finished frame 32 times a refresh with a
+  high-resolution timer instead of 8 times with the ordinary one, and waits up to 3 ms for a
+  frame that is a little late instead of showing the last one again (the `Headset:` line says
+  how many came in time that way; `SHADPS4_XR_LATE_WAIT_MS=0` for none,
+  `SHADPS4_VR_PRECISE_PACING=0` for the old looks).
+- **The window on the PC shows the headset's picture 60 times a second at most**
+  (`SHADPS4_VR_WINDOW_FPS`), which at 90 or 120 Hz is GPU work the headset does not need.
+- **Two larger sizes**, 3960x4224 and 4320x4608 an eye.
+
+And besides:
+
+- **R1 swipes forward on a DualSense too** (issue #43), for the throwing stars of the last
+  boss: faster than a thumb on the pad. A finger on the pad comes first.
+- **The launcher says when a newer release is out** (issue #41): it asks GitHub once as it
+  starts and prints a line with the link (`update_check=0` for not at all).
+- **A crash in the game's own code says where** (issue #40): the log now names the place in
+  the game (`eboot.bin + 0x...`), what was read or written where, the registers, and the
+  game's calls on the stack. (The crash in the intro of issue #40 is in the game's animation
+  code, and not reproduced here.)
+
+## Fixed and added in 0.22 (2026-10-19)
+
+- **Virtual Desktop no longer holds up the game** (issues #30, #33): its runtime was handed the
+  graphics queue the game draws with, and a picture it held on to (100 ms at times, 500 ms now
+  and then, in every log posted) kept the game's own work waiting all that time: a hitch, and
+  on one PC a game that fell to 30 frames a second. Where the graphics card has a second queue
+  (NVIDIA's do), the runtime gets that one. The `Headset:` line counts the times ending a
+  picture took 50 ms or more, and the session's first line says which queue the runtime got.
+- **The crash at the end of 2-2 above 60 frames a second** (issue #23): the soccer robots count
+  how long they stay in each state in the console's frames, which the game turned into seconds
+  with the length of the current frame. At 90 frames a second their states were shorter than
+  their animations, the game's own check failed, and it crashed. They count 1/60 s frames now,
+  whatever the frame rate.
+- **A picture too large for the graphics card's memory** (issue #37): with 8 GB, a picture of
+  2160x2304 an eye made every frame take seven times as long, for minutes. The picture no
+  longer grows while the card's memory is more than 80% in use ("No larger picture than ...");
+  the "title's clock" line every 10 seconds says how much is used.
+- **What stopped the emulator reaches the log** (issue #38): Virtual Desktop's runtime throws
+  and catches errors of its own, which the emulator took for a crash ("Unhandled Exception
+  code 0xe06d7363"). Since that first one, the reason for a real stop that followed was lost.
+  Such an error is now a warning with its text, the reason for a stop is always written, and
+  the launcher's window shows it (with a word on what to do where the graphics card was lost).
+- **The American release, CUSA12431** (issue #35), is taken for the same game: the launcher
+  finds it, and the emulator gives it the same fixes where its build is one of those it knows
+  from inside (see "The game's versions").
+- Steam's own PS button chords (issue #34): see "The gamepad in the game, where nothing tracks
+  it".
 
 ## Fixed in 0.21.1 (2026-10-13)
 
@@ -593,8 +728,7 @@ NVIDIA card.
    `"enableLinuxVulkanAsync" : true` to the `"steamvr"` section of
    `~/.local/share/Steam/config/steamvr.vrsettings` (under `~/.var/app/com.valvesoftware.Steam/`
    for Steam from Flatpak). Its log (`logs/vrcompositor.txt` next to `config`) then says
-   `Enabling async support!`. Set the refresh rate as for the Index above: 120 Hz for the
-   game's 60 frames a second.
+   `Enabling async support!`. Set the refresh rate as for the Index above.
 3. Make SteamVR the OpenXR runtime (SteamVR's Settings > OpenXR), and the headset's
    speakers and microphone the system's default devices: the emulator plays to the default
    output.
@@ -629,6 +763,20 @@ script of one's own (Wine's OpenXR layer got in the way otherwise):
 
 Before 0.19 the first start also needed the "Save Migration" box answered on the desktop,
 or the headset's session timed out; that box no longer comes.
+
+**With the launcher** (queenbiscuit311, issue #48; tried by them with SteamVR through Steam
+Link on a Quest 3, with GE-Proton, Proton Experimental and proton-cachyos; not tried here).
+The launcher is a PowerShell script, and a Proton prefix has no PowerShell until it is given
+one. With Protontricks installed:
+
+1. Steam > Games > Add a Non-Steam Game > Browse, "File type" set to "All Files": choose
+   `Play Astro Bot VR.bat`. In its Properties > Compatibility, force GE-Proton or Proton
+   Experimental.
+2. Start it once: a console window comes and goes. That makes the prefix.
+3. Open Protontricks, choose the game just added (dismiss its warnings), "Select the default
+   wineprefix", "Install a Windows DLL or component", and tick `powershell` (not
+   `powershell_core`). Let its installer finish and close Protontricks.
+4. Start it again: the launcher's window comes, and its settings are kept as on Windows.
 
 ## Fixed and added on 2026-10-06, from the reports on GitHub
 

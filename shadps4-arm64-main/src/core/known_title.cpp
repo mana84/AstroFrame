@@ -42,6 +42,15 @@ using Clock = std::chrono::steady_clock;
 // inside, and how a build is told from the others, is in known_title_builds.h; what follows is
 // the same in all of them.
 using Builds::Build;
+
+/// Whether the title is Astro Bot Rescue Mission in a release whose builds may be among those
+/// known: the European one (CUSA12392), or the American one (CUSA12431, issue #35). Which build
+/// it is, if any known, is told from inside it all the same, whatever its release.
+bool IsThisTitle() {
+    const std::string_view serial = Common::ElfInfo::Instance().GameSerial();
+    return serial == "CUSA12392" || serial == "CUSA12431";
+}
+
 using Builds::ConsoleSizes;
 using Builds::FirstHeadsetLevel;
 using Builds::LastHeadsetLevel;
@@ -190,6 +199,11 @@ struct Settings {
     /// The title's physics take each step with the time step its bodies were sent with
     /// (Builds::PhysicsStepChanges): what a time step that changes needs.
     bool physics_step{true};
+    /// The title's physics take a long time step in two halves
+    /// (Builds::PhysicsSubstepChanges): what a title held to 30 frames a second needs.
+    bool physics_substeps{true};
+    /// The hero's throws lead a moving target by its speed (Builds::ThrowLeadChanges).
+    bool throw_lead{true};
     /// Where the bodies the title moves by hand end up goes to the log (PhysicsWatch).
     bool physics_watch{false};
 
@@ -258,6 +272,15 @@ const Settings& GetSettings() {
         }
         if (const char* value = std::getenv("SHADPS4_TITLE_PHYSICS_WATCH"); value != nullptr) {
             parsed.physics_watch = std::atoi(value) != 0;
+        }
+        // SHADPS4_TITLE_THROW_LEAD=0: the hero aims ahead of a moving target as the title has
+        // it, by the target's way a frame as if frames were the console's.
+        if (const char* value = std::getenv("SHADPS4_TITLE_THROW_LEAD"); value != nullptr) {
+            parsed.throw_lead = std::atoi(value) != 0;
+        }
+        // SHADPS4_TITLE_PHYSICS_SUBSTEPS=0: every time step taken in one go, however long.
+        if (const char* value = std::getenv("SHADPS4_TITLE_PHYSICS_SUBSTEPS"); value != nullptr) {
+            parsed.physics_substeps = std::atoi(value) != 0;
         }
         // SHADPS4_TITLE_LOD=<share>: the distances at which models change to their coarser
         // forms, as a share of the title's own (0.33 = a third); SHADPS4_TITLE_SHADOW_MAP=
@@ -614,7 +637,16 @@ private:
             pace_patience = FirstPacePatience;
         }
 
-        if (taken > slot * (1.0 + Over)) {
+        // A GPU that hardly rests is what holds frames up, and a smaller picture helps; one that
+        // rests for long is not, and a smaller picture would change nothing.
+        const bool gpu_short = load > GpuShort;
+        // Frames held to a pace whatever they take (a frame for every refresh, the PC's
+        // fps=full) that do not fit it for want of processor time say nothing against a larger
+        // picture: the size goes on following what the GPU takes, below, as it does where frames
+        // fit. (Without that a PC whose frames take 12 ms at 90 Hz stayed at the size it started
+        // with, the GPU busy a quarter of the time.)
+        const bool own_pace_with_gpu_room = fixed_pace != 0 && sized && !gpu_short;
+        if (taken > slot * (1.0 + Over) && !own_pace_with_gpu_room) {
             // Frames do not fit the refreshes they are given: the title is on its own pace.
             faster_windows = 0;
             up_windows = 0;
@@ -622,9 +654,6 @@ private:
             if (tight_windows < 2 || since_change < SettleDown) {
                 return;
             }
-            // A GPU that hardly rests is what holds frames up, and a smaller picture helps;
-            // one that rests for long is not, and a smaller picture would change nothing.
-            const bool gpu_short = load > GpuShort;
             const auto slower = [&](s32 to) {
                 if (now - went_faster < PaceRegret) {
                     // The faster pace was a mistake: the next try waits longer, and where the
@@ -735,8 +764,9 @@ private:
         faster_windows = 0;
         // A larger picture, when it would have fitted the pace with a fifth to spare for a few
         // seconds in a row (a view that is lighter for a moment is no reason), up to the
-        // largest allowed.
-        if (sized && level < largest && cost_at(level + 1) * (1.0 + SizeUpMargin) <= slot) {
+        // largest allowed, and while the graphics card's memory has room for it.
+        if (sized && level < largest && cost_at(level + 1) * (1.0 + SizeUpMargin) <= slot &&
+            VideoMemoryRoom(now)) {
             ++up_windows;
         } else {
             up_windows = 0;
@@ -747,6 +777,26 @@ private:
             went_up = now;
             up_windows = 0;
         }
+    }
+
+    /// Whether a graphics card's own memory has room for a larger picture. Where it is nearly
+    /// full, what does not fit is kept in the system's memory and read over the bus, and every
+    /// frame takes many times as long, at that size and for a long while after it (an 8 GB card
+    /// tried at 2160x2304 an eye: issue #37). Always where the memory is the system's own (the
+    /// headset) or cannot be read.
+    bool VideoMemoryRoom(Clock::time_point now) {
+        const auto [used, budget] = Vulkan::FrameStats::VideoMemory();
+        if (budget == 0 || static_cast<double>(used) < static_cast<double>(budget) * FullMemory) {
+            return true;
+        }
+        if (now - memory_said > std::chrono::minutes{1}) {
+            memory_said = now;
+            LOG_INFO(Core,
+                     "No larger picture than {} an eye: the graphics card's memory is "
+                     "{:.1f} of the {:.1f} GB it may have in use",
+                     SizeName(level), used / 1e9, budget / 1e9);
+        }
+        return false;
     }
 
     /// Whether the title's own work may fit `to` refreshes: no try at that pace failed for it,
@@ -841,6 +891,8 @@ private:
 
     /// The console's smallest size in most levels.
     static constexpr s32 UsualLevel = 4;
+    /// The share of a graphics card's memory in use beyond which the picture does not grow.
+    static constexpr double FullMemory = 0.8;
     /// Frames are never held to a pace slower than this (in seconds a frame): a title that
     /// cannot make it either is left to draw as fast as it can.
     static constexpr double SlowestWanted = 0.0345;
@@ -926,6 +978,8 @@ private:
         u32 clock{};
     };
     std::optional<Step> watched;
+    /// When the log last said that the graphics card's memory kept the picture from growing.
+    Clock::time_point memory_said{};
     // The GPU's work a frame at the present size and pace, averaged over the windows since it
     // was taken (level_windows of them), for what a step from it teaches.
     double level_average{};
@@ -1058,11 +1112,22 @@ public:
             return;
         }
         const u64 library = Read<u64>(inner + Physics::InnerLibrary);
-        if (!there(library, Physics::LibraryTimeStep + 4)) {
+        if (!there(library, Physics::LibraryPairs + 4)) {
             return;
         }
         const u32 count = Read<u32>(library + Physics::LibraryBodyCount);
         const u64 bodies = Read<u64>(library + Physics::LibraryBodies);
+        // The library counts its steps, and a step taken in two halves as two
+        // (Builds::PhysicsSubstepChanges): between two looks there is one step of the title's.
+        const u32 steps = Read<u32>(library + Physics::LibrarySteps);
+        if (library == seen_library && steps - seen_steps <= 2 && steps != seen_steps) {
+            ++title_steps;
+            halved_steps += steps - seen_steps == 2 ? 1 : 0;
+        }
+        seen_library = library;
+        seen_steps = steps;
+        most_pairs = std::max(most_pairs, Read<u32>(library + Physics::LibraryPairs));
+        room_for_pairs = Read<u32>(library + Physics::LibraryMostPairs);
         const double scale = Read<float>(inner + Physics::InnerScale);
         const double time_step = Read<float>(library + Physics::LibraryTimeStep);
         if (count == 0 || count > MostBodies || !there(bodies, count * Physics::BodySize) ||
@@ -1113,6 +1178,7 @@ public:
             was.segment = segment;
             was.position = position;
         }
+        WatchThrows(bodies, count, scale, time_step);
         if (stepped && written_down > 0.0) {
             // How unlike two time steps in a row are, which is what the bodies are off by.
             most_unlike = std::max(most_unlike, std::abs(time_step / written_down - 1.0));
@@ -1123,15 +1189,20 @@ public:
     /// What was seen since this was last asked, "" for nothing.
     std::string TakeSummary() {
         std::scoped_lock lock{mutex};
-        if (moves == 0) {
+        if (moves == 0 && title_steps == 0) {
             return {};
         }
         std::string summary = fmt::format(
             "The title's bodies: {} times one was sent somewhere and moved, {:.2f} at the "
             "farthest; where they ended was {:.4f} from where they were sent at worst (by one "
             "sent {:.2f}), {} times more than {} away; two time steps in a row were {:.1f}% "
-            "apart at most",
-            moves, farthest, worst_off, worst_way, missed, Off, most_unlike * 100.0);
+            "apart at most; {} of {} steps were taken in two halves; {} pairs touched at most "
+            "(room for {})",
+            moves, farthest, worst_off, worst_way, missed, Off, most_unlike * 100.0,
+            halved_steps, title_steps, most_pairs, room_for_pairs);
+        title_steps = 0;
+        halved_steps = 0;
+        most_pairs = 0;
         moves = 0;
         missed = 0;
         farthest = 0.0;
@@ -1142,6 +1213,108 @@ public:
     }
 
 private:
+    /// What is thrown at something that moves (the hero's ball at the plane of 1-2, issue #42):
+    /// a body that falls freely and is all at once as fast as a throw is followed until it
+    /// slows down or is gone, and how near it came to a body that is moved by hand and was
+    /// moving goes to the log, in the title's units. A throw that leads its target as it
+    /// should comes within the two bodies' sizes of it; one that leads it by a way a frame
+    /// taken for a sixtieth of a second passes it by the target's speed x the flight's time.
+    void WatchThrows(u64 bodies, u32 count, double scale, double time_step) {
+        namespace Physics = Builds::Physics;
+        static constexpr double Thrown = 10.0; // units a second: the hero throws at 15
+        static constexpr double Moving = 1.0;
+        const auto place = [&](u32 i) {
+            const auto at = Read<std::array<float, 3>>(bodies + u64{i} * Physics::BodySize +
+                                                       Physics::BodyPosition);
+            return std::array<double, 3>{at[0] / scale, at[1] / scale, at[2] / scale};
+        };
+        const auto speed = [&](u32 i) {
+            const auto v = Read<std::array<float, 3>>(bodies + u64{i} * Physics::BodySize +
+                                                      Physics::BodyVelocity);
+            return std::sqrt(double{v[0]} * v[0] + double{v[1]} * v[1] + double{v[2]} * v[2]) /
+                   scale;
+        };
+        const auto motion = [&](u32 i) {
+            return Read<u8>(bodies + u64{i} * Physics::BodySize + Physics::BodyMotion);
+        };
+        if (speeds.size() != count) {
+            speeds.assign(count, 0.0);
+            thrown.clear();
+        }
+        for (u32 i = 0; i < count; ++i) {
+            const double now = motion(i) == Physics::MotionActive ? speed(i) : 0.0;
+            if (now >= Thrown && speeds[i] < Thrown * 0.5 && thrown.size() < 8) {
+                thrown.push_back({.body = i, .off = now, .from = place(i)});
+            }
+            speeds[i] = now;
+        }
+        for (auto it = thrown.begin(); it != thrown.end();) {
+            Throw& one = *it;
+            const auto at = place(one.body);
+            ++one.looks;
+            one.seconds += time_step;
+            const bool over = motion(one.body) != Physics::MotionActive ||
+                              speeds[one.body] < Thrown * 0.5 || one.looks >= 180;
+            if (!over) {
+                for (u32 i = 0; i < count; ++i) {
+                    if (motion(i) != Physics::MotionKeyframe) {
+                        continue;
+                    }
+                    const double goes = speed(i);
+                    if (goes < Moving) {
+                        continue;
+                    }
+                    const auto other = place(i);
+                    const double apart = std::sqrt((at[0] - other[0]) * (at[0] - other[0]) +
+                                                   (at[1] - other[1]) * (at[1] - other[1]) +
+                                                   (at[2] - other[2]) * (at[2] - other[2]));
+                    if (apart < one.nearest) {
+                        one.nearest = apart;
+                        one.nearest_goes = goes;
+                        one.nearest_after = one.seconds;
+                        one.nearest_body = i;
+                    }
+                }
+                ++it;
+                continue;
+            }
+            const double way = std::sqrt((at[0] - one.from[0]) * (at[0] - one.from[0]) +
+                                         (at[1] - one.from[1]) * (at[1] - one.from[1]) +
+                                         (at[2] - one.from[2]) * (at[2] - one.from[2]));
+            if (one.nearest < 1e9) {
+                LOG_INFO(Core,
+                         "A thrown body (number {}) went off at {:.1f} a second from {:.2f} "
+                         "{:.2f} {:.2f}; it came within {:.2f} of a body that is moved by hand "
+                         "(number {}, going {:.1f} a second) {:.2f} s on, and was followed for "
+                         "{:.2f} s and {:.2f}",
+                         one.body, one.off, one.from[0], one.from[1], one.from[2], one.nearest,
+                         one.nearest_body, one.nearest_goes, one.nearest_after, one.seconds, way);
+            } else {
+                LOG_INFO(Core,
+                         "A thrown body (number {}) went off at {:.1f} a second from {:.2f} "
+                         "{:.2f} {:.2f}: nothing that is moved by hand was moving; followed for "
+                         "{:.2f} s and {:.2f}",
+                         one.body, one.off, one.from[0], one.from[1], one.from[2], one.seconds,
+                         way);
+            }
+            it = thrown.erase(it);
+        }
+    }
+
+    struct Throw {
+        u32 body{};
+        double off{};
+        std::array<double, 3> from{};
+        u32 looks{};
+        double seconds{};
+        double nearest{1e10};
+        double nearest_goes{};
+        double nearest_after{};
+        u32 nearest_body{};
+    };
+    std::vector<double> speeds;
+    std::vector<Throw> thrown;
+
     struct Seen {
         bool by_hand{};
         std::array<s32, 3> segment{};
@@ -1166,6 +1339,15 @@ private:
     double worst_off{};
     double worst_way{};
     double most_unlike{};
+    /// The library's world and its count of steps when last looked at, and what that count
+    /// said since the summary was last taken.
+    u64 seen_library{};
+    u32 seen_steps{};
+    u64 title_steps{};
+    u64 halved_steps{};
+    /// The most pairs the library had in its lists of what touches what, and its room for them.
+    u32 most_pairs{};
+    u32 room_for_pairs{};
 };
 
 PhysicsWatch physics_watch;
@@ -1319,11 +1501,12 @@ void OnFrameSubmitted() {
         const double stepped =
             settings.time_step ? time_step.TakeStepped() : Nominal * report_frames;
         const Governor::Summary summary = governor.TakeSummary();
+        const auto memory = Vulkan::FrameStats::VideoMemory();
         LOG_INFO(Core,
                  "The title's clock: frames take {:.1f} ms, its time step is {:.1f} ms, the game "
                  "ran at {:.0f}% of its speed over the last {:.0f} s (it would have at {:.0f}% "
                  "left to itself); it draws the scene at {} an eye and is given {} refreshes a "
-                 "frame ({:.1f} ms), the GPU busy {:.0f}% of the time{}",
+                 "frame ({:.1f} ms), the GPU busy {:.0f}% of the time{}{}",
                  report_real / report_frames * 1e3, step * 1e3, 100.0 * stepped / report_real,
                  report_real, 100.0 * Nominal * report_frames / report_real,
                  SizeName(resolution),
@@ -1331,6 +1514,10 @@ void OnFrameSubmitted() {
                  summary.next_cost > 0.0
                      ? fmt::format(" (the next size up counted as {:.2f} times the work)",
                                    summary.next_cost)
+                     : std::string{},
+                 memory.budget != 0
+                     ? fmt::format(", its memory {:.1f} of {:.1f} GB in use", memory.used / 1e9,
+                                   memory.budget / 1e9)
                      : std::string{});
         if (const std::string seen = physics_watch.TakeSummary(); !seen.empty()) {
             LOG_INFO(Core, "{}", seen);
@@ -1365,7 +1552,7 @@ Status GetStatus() {
 }
 
 void Prepare() {
-    if (Common::ElfInfo::Instance().GameSerial() != "CUSA12392") {
+    if (!IsThisTitle()) {
         return;
     }
     const Larger& larger = GetLarger();
@@ -1380,7 +1567,7 @@ void Prepare() {
 }
 
 void OnGameLoaded(VAddr base, u64 size) {
-    if (Common::ElfInfo::Instance().GameSerial() != "CUSA12392") {
+    if (!IsThisTitle()) {
         return;
     }
     // Asked here and nowhere else: this is the one moment at which the image is as its build
@@ -1389,13 +1576,15 @@ void OnGameLoaded(VAddr base, u64 size) {
     const Build* const build = Builds::Recognise(image);
     if (build == nullptr) {
         LOG_WARNING(Core,
-                    "This build of CUSA12392 is none of those known from inside (its versions "
-                    "1.00 and 1.04 are): it is left to itself. It then counts time in frames, "
-                    "which is slow motion wherever a frame takes longer than a sixtieth of a "
-                    "second, and draws at the console's sizes");
+                    "This build of {} is none of those known from inside (the versions 1.00 "
+                    "and 1.04 of CUSA12392 are): it is left to itself. It then counts time in "
+                    "frames, which is slow motion wherever a frame takes longer than a sixtieth "
+                    "of a second, and draws at the console's sizes",
+                    Common::ElfInfo::Instance().GameSerial());
         return;
     }
-    LOG_INFO(Core, "CUSA12392 in a build known from inside: {}", build->name);
+    LOG_INFO(Core, "{} in a build known from inside: {}", Common::ElfInfo::Instance().GameSerial(),
+             build->name);
 
     const Larger& larger = GetLarger();
     if (larger.factor != 1.0) {
@@ -1429,6 +1618,50 @@ void OnGameLoaded(VAddr base, u64 size) {
         } else {
             LOG_INFO(Core, "The title's physics take every step with the time step its bodies "
                            "were sent with");
+            if (settings.physics_substeps) {
+                const auto halves = Builds::PhysicsSubstepChanges(*build);
+                if (const Builds::Change* odd = Builds::Apply(image, halves); odd != nullptr) {
+                    LOG_WARNING(Core,
+                                "The title does not have {:#x} at {:#x} as expected: its physics "
+                                "take a long time step in one go, and what is thrown may pass "
+                                "through what it is thrown at",
+                                odd->was, odd->at);
+                } else {
+                    LOG_INFO(Core,
+                             "The title's physics take a time step of more than {:.1f} ms in two "
+                             "halves",
+                             Builds::LongestWholeStep * 1e3);
+                }
+            }
+        }
+    }
+    if (GetSettings().time_step) {
+        // Where the step is not the console's, what the title counts in frames is to be its
+        // frames still.
+        const auto changes = Builds::FrameCountChanges(*build);
+        if (const Builds::Change* unexpected = Builds::Apply(image, changes);
+            unexpected != nullptr) {
+            LOG_WARNING(Core,
+                        "The title does not have {:#x} at {:#x} as expected: its soccer robots "
+                        "count their frames with the time step, and may stop the game where "
+                        "frames are shorter than a sixtieth of a second",
+                        unexpected->was, unexpected->at);
+        } else {
+            LOG_INFO(Core, "The title's soccer robots count their frames as the console's");
+        }
+    }
+    if (const Settings& settings = GetSettings(); settings.time_step && settings.throw_lead) {
+        const auto changes = Builds::ThrowLeadChanges(*build);
+        if (const Builds::Change* unexpected = Builds::Apply(image, changes);
+            unexpected != nullptr) {
+            LOG_WARNING(Core,
+                        "The title does not have {:#x} at {:#x} as expected: what its hero "
+                        "throws at a moving target is aimed as if frames were a sixtieth of a "
+                        "second, and misses it where they are not",
+                        unexpected->was, unexpected->at);
+        } else {
+            LOG_INFO(Core, "The title's hero aims ahead of a moving target by the target's "
+                           "speed, whatever a frame takes");
         }
     }
     known_base = base;
@@ -1451,6 +1684,26 @@ bool IsHeadsetSceneSize(u32 width, u32 height) {
         }
     }
     return false;
+}
+
+bool WantsEvenView() {
+    // SHADPS4_TITLE_EVEN_VIEW=0: the title is told what its headset shows, uneven or not.
+    // =1: an even view also where it is not the rule. The rule: on a PC, whose graphics card
+    // has pixels to spare for the part of the wider picture the headset does not show; not in
+    // the headset itself, where every pixel of the picture is needed for what is seen.
+    static const int wanted = [] {
+        const char* value = std::getenv("SHADPS4_TITLE_EVEN_VIEW");
+        if (value != nullptr && (value[0] == '0' || value[0] == '1')) {
+            return value[0] - '0';
+        }
+#ifdef SHADPS4_MOBILE_GPU
+        return 0;
+#else
+        return 1;
+#endif
+    }();
+    const Build* const build = known_build.load(std::memory_order_acquire);
+    return wanted == 1 && build != nullptr && build->uneven_view_loses_effects;
 }
 
 bool IsSceneEnlargement(u64 pgm_hash) {

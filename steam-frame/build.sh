@@ -311,6 +311,7 @@ package() {
     cat > "$dist/games/PUT-YOUR-GAME-HERE.txt" <<'EOF'
 Put your own dumped copy of ASTRO BOT Rescue Mission here: the folder CUSA12392 (the one with
 eboot.bin, sce_sys and sce_module in it), and an update, if you have one, as CUSA12392-UPDATE.
+The American release, CUSA12431, works the same way under its own name.
 No game files come with AstroQuest.
 EOF
     # What the program needs from the system, for whoever checks it against the runtime.

@@ -19,8 +19,9 @@ through the headset's own OpenXR runtime.
 > early: please report what you find.
 
 > **No game files are included or distributed.** You need your own copy of ASTRO BOT Rescue
-> Mission (CUSA12392, version 1.00 or 1.04), dumped from your own PlayStation 4 - the same as for
-> the other two ways, see [README-ORIGINAL.md](README-ORIGINAL.md).
+> Mission (CUSA12392, version 1.00 or 1.04, or the American release CUSA12431), dumped from your
+> own PlayStation 4 - the same as for the other two ways, see
+> [README-ORIGINAL.md](README-ORIGINAL.md).
 
 ## How it fits together
 
@@ -355,6 +356,25 @@ models further away `SHADPS4_TITLE_LOD`, the game's picture enlarged with FSR 1,
 rate `SHADPS4_VR_STEADY_FPS`, foveation without eye tracking `SHADPS4_VR_FOVEATION`), which are
 off on the Frame unless set. Where both foveations are asked for, the Frame's, which follows
 the eyes, is the one used; the pipelines are made for either.
+
+**From the original project, 0.22 to 0.25** (merged; compiled and unit-tested on a PC, not tried
+on a Frame yet):
+
+- Throws hit their targets at the Frame's 36 frames a second (issue #42): the title's
+  physics take a long time step in two halves, and the aim uses the real length of a frame
+  (`SHADPS4_TITLE_PHYSICS_SUBSTEPS=0` and `SHADPS4_TITLE_THROW_LEAD=0` turn them off).
+- The soccer robots count the console's frames whatever the frame rate (issue #23).
+- A file read that stops partway is noticed and finished (issue #40), and `imgui.ini` is no
+  longer saved by two threads at once, which stopped every later start with signal 5 (#56).
+- The American release, CUSA12431 (issue #35); `astroquest.sh` finds it too. It also finds a
+  game folder nested one level too deep, and says so when all there is is a `.pkg`.
+- R1 swipes forward once on a DualSense too (the throwing stars of the last boss, issue #43).
+- The headset's runtime gets a Vulkan queue of its own where the driver has a second one, and
+  shares the title's as before where it has not.
+- What stopped the emulator reaches the log.
+- Effects that version 1.00 left out of one eye (issue #18) need nothing here: the Frame's
+  launcher has the title draw an even view already (`SHADPS4_VR_FOV_SYMMETRIC=1`). Without it
+  the wider view stays off, as on the Quest, unless `SHADPS4_TITLE_EVEN_VIEW=1` asks for it.
 
 **Building**
 

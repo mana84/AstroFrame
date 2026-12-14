@@ -1,13 +1,19 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <exception>
+#include <string>
 #include "common/arch.h"
 #include "common/assert.h"
 #include "common/crash_reporter.h"
 #include "common/decoder.h"
 #include "common/signal_context.h"
+#include "common/types.h"
 #include "core/libraries/kernel/threads/exception.h"
+#include "core/linker.h"
 #include "core/signals.h"
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 #include "core/fex/fex_guest_engine.h"
@@ -37,6 +43,152 @@ namespace Core {
 
 #if defined(_WIN32)
 
+/// Each caller up the stack as its module and the place in it.
+static void LogCallers(bool critical) {
+    void* frames[32];
+    const USHORT count = CaptureStackBackTrace(1, 32, frames, nullptr);
+    for (USHORT i = 0; i < count; ++i) {
+        HMODULE module = nullptr;
+        char name[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               static_cast<LPCSTR>(frames[i]), &module)) {
+            GetModuleFileNameA(module, name, sizeof(name));
+        }
+        const char* file = std::strrchr(name, '\\');
+        const auto offset =
+            reinterpret_cast<uintptr_t>(frames[i]) - reinterpret_cast<uintptr_t>(module);
+        if (critical) {
+            LOG_CRITICAL(Debug, "  {} + {:#x}", file ? file + 1 : name, offset);
+        } else {
+            LOG_WARNING(Debug, "  {} + {:#x}", file ? file + 1 : name, offset);
+        }
+    }
+}
+
+/// The file name of the module at `base`, or of the one that holds `address`.
+static std::string ModuleName(const void* base, const void* address = nullptr) {
+    HMODULE module = static_cast<HMODULE>(const_cast<void*>(base));
+    if (module == nullptr &&
+        !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCSTR>(address), &module)) {
+        return "?";
+    }
+    char name[MAX_PATH] = "?";
+    GetModuleFileNameA(module, name, sizeof(name));
+    const char* file = std::strrchr(name, '\\');
+    return file ? file + 1 : name;
+}
+
+// A C++ exception as Microsoft's compilers (and clang for Windows) throw it. Its record holds
+// the object thrown, a description of the types it can be caught as, and the module those
+// descriptions are offsets into.
+static constexpr DWORD MSVC_CPP_EXCEPTION = 0xE06D7363;
+struct CppThrowInfo {
+    u32 attributes;
+    s32 unwind;
+    s32 forward_compat;
+    s32 catchable_types;
+};
+struct CppCatchableType {
+    u32 properties;
+    s32 type;
+    s32 member_displacement;
+    s32 vbtable_displacement;
+    s32 vbtable_index;
+    s32 size;
+    s32 copy;
+};
+
+/// What a thrown std::exception says, or nothing for anything else.
+static std::string CppExceptionText(const EXCEPTION_RECORD& record) {
+    const ULONG_PTR magic = record.NumberParameters >= 4 ? record.ExceptionInformation[0] : 0;
+    if (magic < 0x19930520 || magic > 0x19930522 || record.ExceptionInformation[1] == 0 ||
+        record.ExceptionInformation[2] == 0 || record.ExceptionInformation[3] == 0) {
+        return {};
+    }
+    const auto object = record.ExceptionInformation[1];
+    const auto image = record.ExceptionInformation[3];
+    const auto* info = reinterpret_cast<const CppThrowInfo*>(record.ExceptionInformation[2]);
+    if (info->catchable_types == 0) {
+        return {};
+    }
+    const auto* types = reinterpret_cast<const s32*>(image + info->catchable_types);
+    for (s32 i = 0; i < std::min(types[0], 16); ++i) {
+        const auto* type = reinterpret_cast<const CppCatchableType*>(image + types[1 + i]);
+        // A type descriptor: its table pointer, a spare pointer, then the decorated name.
+        const char* name = reinterpret_cast<const char*>(image + type->type + 16);
+        if (type->type != 0 && type->vbtable_displacement < 0 &&
+            std::strcmp(name, ".?AVexception@std@@") == 0) {
+            const auto* exception =
+                reinterpret_cast<const std::exception*>(object + type->member_displacement);
+            return exception->what();
+        }
+    }
+    return {};
+}
+
+/// "eboot.bin + 0xeb2bdd" for an address in one of the title's modules, "" elsewhere.
+static std::string GuestPlace(u64 address) {
+    const auto* module = Common::Singleton<Core::Linker>::Instance()->FindByAddress(address);
+    if (module == nullptr) {
+        return {};
+    }
+    return fmt::format("{} + {:#x}", module->name, address - module->GetBaseAddress());
+}
+
+/// What a fault that nobody handles leaves for finding its place again: what was read or
+/// written where, the registers, and the title's calls its stack holds (the values on it that
+/// are addresses in the title's code, as module + offset). The host's own walk of the stack
+/// stops where the title's code is, which has no unwind data for it (issue #40).
+static void LogFault(const EXCEPTION_POINTERS* pExp) {
+#ifdef ARCH_X86_64
+    const EXCEPTION_RECORD& record = *pExp->ExceptionRecord;
+    const CONTEXT& context = *pExp->ContextRecord;
+    if (record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2) {
+        const ULONG_PTR kind = record.ExceptionInformation[0];
+        LOG_CRITICAL(Debug, "  {} at {:#x}",
+                     kind == 0   ? "a read"
+                     : kind == 1 ? "a write"
+                                 : "a jump to code that cannot run",
+                     record.ExceptionInformation[1]);
+    }
+    LOG_CRITICAL(Debug,
+                 "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rbp {:#x} "
+                 "rsp {:#x}",
+                 context.Rax, context.Rbx, context.Rcx, context.Rdx, context.Rsi, context.Rdi,
+                 context.Rbp, context.Rsp);
+    LOG_CRITICAL(Debug,
+                 "  r8 {:#x} r9 {:#x} r10 {:#x} r11 {:#x} r12 {:#x} r13 {:#x} r14 {:#x} "
+                 "r15 {:#x}",
+                 context.R8, context.R9, context.R10, context.R11, context.R12, context.R13,
+                 context.R14, context.R15);
+    // Up to 8 KB of the stack, as far as it goes.
+    MEMORY_BASIC_INFORMATION stack{};
+    if (VirtualQuery(reinterpret_cast<const void*>(context.Rsp), &stack, sizeof(stack)) == 0 ||
+        stack.State != MEM_COMMIT) {
+        return;
+    }
+    const u64 end = std::min<u64>(reinterpret_cast<u64>(stack.BaseAddress) + stack.RegionSize,
+                                  context.Rsp + 8192);
+    u32 found = 0;
+    for (u64 at = context.Rsp; at + 8 <= end && found < 24; at += 8) {
+        const u64 value = *reinterpret_cast<const u64*>(at);
+        std::string place = GuestPlace(value);
+        MEMORY_BASIC_INFORMATION code{};
+        if (place.empty() ||
+            VirtualQuery(reinterpret_cast<const void*>(value), &code, sizeof(code)) == 0 ||
+            (code.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                             PAGE_EXECUTE_WRITECOPY)) == 0) {
+            continue;
+        }
+        LOG_CRITICAL(Debug, "  on the stack at rsp+{:#x}: {}", at - context.Rsp, place);
+        ++found;
+    }
+#endif
+}
+
 static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
     const auto* signals = Signals::Instance();
     DWORD code = 0;
@@ -63,6 +215,27 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
     case MS_VC_EXCEPTION:
         LOG_DEBUG(Debug, "Pass MS_VC_EXCEPTION at {} to handler", address);
         return EXCEPTION_EXECUTE_HANDLER;
+    case MSVC_CPP_EXCEPTION: {
+        // Seen here before anyone has had the chance to catch it, and most are caught: Virtual
+        // Desktop's OpenXR runtime throws and catches its own while sessions come and go. It is
+        // said, in case nobody does catch it, but it is no reason to stop.
+        static std::atomic<u32> thrown{0};
+        const u32 count = ++thrown;
+        if (count <= 4 || count % 100 == 0) {
+            const auto* record = pExp->ExceptionRecord;
+            const std::string text = CppExceptionText(*record);
+            LOG_WARNING(Debug, "A C++ exception was thrown in {} ({} so far){}{}",
+                        ModuleName(record->NumberParameters >= 4
+                                       ? reinterpret_cast<void*>(record->ExceptionInformation[3])
+                                       : nullptr,
+                                   address),
+                        count, text.empty() ? "" : ": ", text);
+            if (count <= 4) {
+                LogCallers(false);
+            }
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     default:
         break;
     }
@@ -71,26 +244,24 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
         return EXCEPTION_CONTINUE_EXECUTION;
     }
 
-    // Breakpoints almost certainly come from our asserts/unreachables, no need to log it again.
-    if (code != EXCEPTION_BREAKPOINT) {
-        LOG_CRITICAL(Debug, "Unhandled Exception code {:#x} at {}", code, address);
-        // Where it came from: each caller as its module and the place in it.
-        void* frames[32];
-        const USHORT count = CaptureStackBackTrace(0, 32, frames, nullptr);
-        for (USHORT i = 0; i < count; ++i) {
-            HMODULE module = nullptr;
-            char name[MAX_PATH] = "?";
-            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   static_cast<LPCSTR>(frames[i]), &module)) {
-                GetModuleFileNameA(module, name, sizeof(name));
-            }
-            const char* file = std::strrchr(name, '\\');
-            LOG_CRITICAL(Debug, "  {} + {:#x}", file ? file + 1 : name,
-                         reinterpret_cast<uintptr_t>(frames[i]) -
-                             reinterpret_cast<uintptr_t>(module));
+    if (code == EXCEPTION_BREAKPOINT) {
+        // The emulator's own come from its asserts, which have said what failed already. One
+        // anywhere else stops the program just as well, and without a word.
+        if (ModuleName(nullptr, address) != ModuleName(GetModuleHandleA(nullptr))) {
+            LOG_CRITICAL(Debug, "A breakpoint was hit in {}", ModuleName(nullptr, address));
+            LogCallers(true);
         }
+        Common::Log::Flush();
+    } else {
+        const std::string place = GuestPlace(reinterpret_cast<u64>(address));
+        LOG_CRITICAL(Debug, "Unhandled Exception code {:#x} at {}{}{}", code, address,
+                     place.empty() ? "" : ", ", place);
+        if (pExp != nullptr && pExp->ExceptionRecord != nullptr && pExp->ContextRecord != nullptr) {
+            LogFault(pExp);
+        }
+        LogCallers(true);
         Common::Singleton<Core::Emulator>::Instance()->Shutdown();
+        Common::Log::Flush();
     }
 
     return EXCEPTION_CONTINUE_SEARCH;
