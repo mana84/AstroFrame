@@ -1,0 +1,82 @@
+# Builds the Steam Frame package natively on an ARM64 runner, inside the SDK of the Steam Linux
+# Runtime 3.0 (sniper) the headset starts it in. See "Building" in README.md.
+name: Steam Frame package
+
+on:
+  push:
+    branches: ['steam-frame*']
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: steam-frame-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    container: registry.gitlab.steamos.cloud/steamrt/sniper/sdk/arm64:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang 19 and CMake
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory '*'
+          wget -qO /etc/apt/trusted.gpg.d/apt.llvm.org.asc https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "deb http://apt.llvm.org/bullseye/ llvm-toolchain-bullseye-19 main" \
+            > /etc/apt/sources.list.d/llvm.list
+          apt-get update
+          apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19
+          v=3.31.6
+          cd /tmp
+          base=https://github.com/Kitware/CMake/releases/download/v$v
+          wget -q "$base/cmake-$v-linux-aarch64.tar.gz" "$base/cmake-$v-SHA-256.txt"
+          grep "cmake-$v-linux-aarch64.tar.gz" "cmake-$v-SHA-256.txt" | sha256sum -c -
+          tar xf "cmake-$v-linux-aarch64.tar.gz" -C /opt
+          ln -sf /opt/cmake-$v-linux-aarch64/bin/* /usr/local/bin/
+          cmake --version; clang-19 --version; ninja --version
+
+      - name: Fetch the sources
+        run: steam-frame/build.sh fetch
+
+      - name: Build FEXCore
+        run: steam-frame/build.sh fex
+
+      - name: Build the emulator
+        env:
+          STEAM_FRAME_SDL_X11: '0'
+        run: steam-frame/build.sh core
+
+      - name: Make the package
+        run: steam-frame/build.sh package
+
+      - name: Check the package against the runtime
+        run: |
+          set -euo pipefail
+          cd build/AstroQuest-SteamFrame
+          ls -la . bin
+          cat bin/needed-libraries.txt bin/newest-glibc-symbol.txt
+          for program in bin/shadps4 bin/astroquest-menu; do
+            ldd "$program" | tee /tmp/ldd.txt
+            ! grep -q 'not found' /tmp/ldd.txt
+          done
+          newest=$(sed 's/GLIBC_//' bin/newest-glibc-symbol.txt)
+          [[ "$(printf '%s\n2.31\n' "$newest" | sort -V | tail -1)" == 2.31 ]]
+          cd .. && sha256sum AstroQuest-SteamFrame.tar.gz | tee AstroQuest-SteamFrame.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroQuest-SteamFrame
+          path: |
+            build/AstroQuest-SteamFrame.tar.gz
+            build/AstroQuest-SteamFrame.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
