@@ -252,9 +252,11 @@ export SHADPS4_FRAME_STATS=${SHADPS4_FRAME_STATS:-1}
 export SHADPS4_AUDIOOUT_STATS=${SHADPS4_AUDIOOUT_STATS:-1}
 export SHADPS4_AUDIOIN_STATS=${SHADPS4_AUDIOIN_STATS:-1}
 # The emulator has more busy threads than the processor has big cores: the sound and the
-# threads that keep time with the display come first (where the system lets a program raise
-# its threads; otherwise this changes nothing).
-export SHADPS4_THREAD_NICE=${SHADPS4_THREAD_NICE:-"Game:Main=-14,shadPS4:GpuComm=-14,sndx_out_thread=-16,sndx_audio3d=-16,shadPS4:AudioOu=-16,shadPS4:XrHost=-18,shadPS4:Present=-18"}
+# threads that keep time with the display come first. SteamOS lets no program raise its own
+# threads, so the emulator asks RealtimeKit for these, which grants nothing below -15 (its
+# MinNiceLevel): the values keep the order and the steps the Quest's had, within that.
+# SHADPS4_THREAD_NICE=none leaves the priorities alone.
+export SHADPS4_THREAD_NICE=${SHADPS4_THREAD_NICE:-"Game:Main=-11,shadPS4:GpuComm=-11,sndx_out_thread=-13,sndx_audio3d=-13,shadPS4:AudioOu=-13,shadPS4:XrHost=-15,shadPS4:Present=-15"}
 export MESA_SHADER_CACHE_DIR=${MESA_SHADER_CACHE_DIR:-$data/cache/mesa}
 mkdir -p "$MESA_SHADER_CACHE_DIR"
 
@@ -281,9 +283,16 @@ for name in shad_log.txt console.txt; do
     [[ -f "$log_dir/$name" ]] && mv -f "$log_dir/$name" "$log_dir/${name%.txt}.prev.txt"
 done
 
+# Where SteamVR keeps the display rate for this game (see "Display rate" in README.md), also at
+# the top of console.txt, where the emulator's own output follows.
+if [[ -n "${SteamAppId:-}" ]]; then
+    say "SteamVR's settings for this game: steam.app.$SteamAppId (preferredRefreshRate: its display rate)" |
+        tee "$log_dir/console.txt"
+fi
+
 # The emulator keeps its user folder in the folder it is started in.
 cd "$data" || exit 1
-"$emulator" -g "$game" > "$log_dir/console.txt" 2>&1
+"$emulator" -g "$game" >> "$log_dir/console.txt" 2>&1
 status=$?
 if [[ $status -ne 0 ]]; then
     say "The emulator ended with code $status. Its logs: $log_dir/shad_log.txt, $log_dir/console.txt"

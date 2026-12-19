@@ -29,6 +29,12 @@
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include <cerrno>
+#include <optional>
+#if !defined(__ANDROID__)
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_system.h>
+#endif
 #endif
 
 namespace Core::GuestCpu {
@@ -208,6 +214,30 @@ std::string DescribeNativeThreads(const char* = "") {
 #endif
 
 #ifdef WATCHDOG_NATIVE_STACKS
+/// Gives thread <tid> the scheduling priority <nice> and returns the one it has now, or nothing
+/// (with the reason in <how>). A program may lower its threads' nice values only as far as its
+/// RLIMIT_NICE lets it, which on SteamOS is not at all: there RealtimeKit is asked instead, the
+/// system service that desktop programs get higher priorities from (the sound server and
+/// SteamVR among them). SDL does the asking, and asks for no lower value than RealtimeKit's
+/// MinNiceLevel (-15 unless configured otherwise).
+std::optional<int> RaiseThreadPriority(int tid, int nice, std::string& how) {
+    if (setpriority(PRIO_PROCESS, static_cast<id_t>(tid), nice) == 0) {
+        return nice;
+    }
+#ifdef SDL_PLATFORM_LINUX
+    if (SDL_SetLinuxThreadPriority(tid, nice)) {
+        how = " through RealtimeKit";
+        errno = 0;
+        const int now = getpriority(PRIO_PROCESS, static_cast<id_t>(tid));
+        return errno == 0 ? now : nice;
+    }
+    how = fmt::format(" refused ({})", SDL_GetError());
+#else
+    how = " refused";
+#endif
+    return std::nullopt;
+}
+
 /// SHADPS4_THREAD_NICE="<name>=<nice>,<name>=<nice>..." gives the threads whose names begin with
 /// <name> that scheduling priority (lower is more urgent). On a device with fewer processor
 /// cores than the emulator has busy threads, that decides which of them wait: the thread the
@@ -233,8 +263,13 @@ void ApplyThreadPriorities() {
         }
         return parsed;
     }();
+    struct Named {
+        int tid;
+        std::string name;
+        int tries;
+    };
     static std::vector<int> seen;
-    static std::vector<std::pair<int, std::string>> named;
+    static std::vector<Named> named;
     if (rules.empty()) {
         return;
     }
@@ -259,25 +294,38 @@ void ApplyThreadPriorities() {
         // A thread starts out with the name of the one that created it and is given its own a
         // moment later: only a name that is still the same on the next round counts.
         const auto earlier = std::find_if(named.begin(), named.end(),
-                                          [tid](const auto& entry) { return entry.first == tid; });
+                                          [tid](const Named& entry) { return entry.tid == tid; });
         if (earlier == named.end()) {
-            named.emplace_back(tid, name);
+            named.push_back({tid, name, 0});
             continue;
         }
-        if (earlier->second != name) {
-            earlier->second = name;
+        if (earlier->name != name) {
+            earlier->name = name;
             continue;
         }
-        named.erase(earlier);
-        seen.push_back(tid);
-        for (const Rule& rule : rules) {
-            if (std::strncmp(name, rule.prefix.c_str(), rule.prefix.size()) != 0) {
-                continue;
-            }
-            const int result = setpriority(PRIO_PROCESS, static_cast<id_t>(tid), rule.nice);
-            LOG_INFO(Core, "thread {} ({}): priority {}{}", name, tid, rule.nice,
-                     result == 0 ? "" : " refused");
-            break;
+        const auto rule = std::find_if(rules.begin(), rules.end(), [&name](const Rule& candidate) {
+            return std::strncmp(name, candidate.prefix.c_str(), candidate.prefix.size()) == 0;
+        });
+        if (rule == rules.end()) {
+            named.erase(earlier);
+            seen.push_back(tid);
+            continue;
+        }
+        std::string how;
+        const std::optional<int> now = RaiseThreadPriority(tid, rule->nice, how);
+        const int tries = ++earlier->tries;
+        if (now) {
+            LOG_INFO(Core, "thread {} ({}): priority {}{}{}", name, tid, *now,
+                     *now == rule->nice ? "" : fmt::format(" (asked for {})", rule->nice), how);
+        } else if (tries == 1) {
+            LOG_INFO(Core, "thread {} ({}): priority {}{}", name, tid, rule->nice, how);
+        }
+        // RealtimeKit grants each user only so many requests in a while (25 in 20 seconds
+        // unless configured otherwise), the sound server's and SteamVR's among them: a refused
+        // thread is asked for again every two seconds for half a minute.
+        if (now || tries >= 15) {
+            named.erase(earlier);
+            seen.push_back(tid);
         }
     }
     closedir(tasks);

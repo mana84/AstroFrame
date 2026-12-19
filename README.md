@@ -232,7 +232,7 @@ key and its default are explained in the file. The most useful:
 | `msaa=1` | the most samples a pixel gets: 1 (the default) is fastest, the emulator smooths edges itself; `4` lets the game multisample as on the console, for more GPU time |
 | `fov=85` | how much of the headset's field of view the game draws (50-100): less is sharper, with a soft border |
 | `sharpen=0.6` | sharpening, 0-1 |
-| `refresh_rate=90` | the display rate asked for, where the runtime lets a program choose. SteamVR on the Frame offers only 72 Hz to programs at the moment, which gives 36 frames a second |
+| `refresh_rate=90` | the display rate asked for, where the runtime offers a choice. SteamVR on the Frame offers none: there the rate set for the game in SteamVR applies, see "Display rate" below |
 | `language=` | the game's language (`de-DE`, `fr-FR` ...); empty: the system's |
 | `window=1` | also open a window (for a Linux PC with a headset) |
 | `menu=1` | the settings menu in the headset before the game; `0` skips it |
@@ -241,6 +241,31 @@ The same keys can be set without editing the file, in the game's Steam launch op
 they also survive a new upload: `ASTROQUEST_FOVEATION=2 ASTROQUEST_RESOLUTION=1200 %command%`.
 `./astroquest.sh --check` (from a shell) shows the game it found and everything it would hand to
 the emulator.
+
+### Display rate
+
+SteamVR, not the game, chooses the display rate on the Frame. To programs it offers 72 Hz alone
+(through `XR_FB_display_refresh_rate`, whatever the display runs at), so the emulator asks for
+no rate there and `refresh_rate=` changes nothing. What SteamVR does apply is a rate kept for each
+Steam application: `preferredRefreshRate` in the application's `steam.app.<id>` section of
+`~/.config/openvr/config/steamvr.vrsettings`, next to its other per-application settings
+(`resolutionOverride` and so on). It applies when the game is started from Steam, as a
+Non-Steam game, which is what gives SteamVR the shortcut's id; `steamvr.preferredRefreshRate`,
+72 unless changed, applies otherwise. The launcher writes the section at the top of
+`user/log/console.txt`: `SteamVR's settings for this game: steam.app.<id>`. Over SSH, SteamVR's
+own `vrcmd` sets and reads it:
+
+```sh
+export LD_LIBRARY_PATH=/opt/steamvr/bin/linuxarm64
+/opt/steamvr/bin/linuxarm64/vrcmd --set-settings-int steam.app.<id>.preferredRefreshRate 90
+/opt/steamvr/bin/linuxarm64/vrcmd --settings-int steam.app.<id>.preferredRefreshRate
+```
+
+The next start from Steam runs the display at that rate (`The headset refreshes ... (90.0 Hz)`
+in the log), and the emulator keeps the game in step with it: 45 frames a second at 90 Hz where
+a frame takes at most 22.2 ms and 30 where it takes longer, 60, 40 or 30 at 120 Hz, 36 at 72
+(see "Open questions" for what the levels keep). `vrcmd --set-settings-int
+steam.app.<id>.preferredRefreshRate 72` goes back.
 
 ### Foveated rendering
 
@@ -321,6 +346,8 @@ What to look for:
 | `Foveation: passes of ... shade every pixel in ...%` | foveated rendering is on, and how much of the picture is shaded how finely |
 | `Foveation asked for, but ...` | the GPU or driver cannot do it: it stays off |
 | `The headset can tell where the eyes look` / `tells where the eyes look: now ...` | eye tracking is offered / its first reading arrived; without the second line the middle stays put |
+| `The headset refreshes ... (90.0 Hz)` | the display rate the game is kept in step with (see "Display rate") |
+| `thread Game:Main (...): priority -11 through RealtimeKit` | the emulator's busiest threads come before other programs' (see `SHADPS4_THREAD_NICE` under "What was changed"); `refused (...)`: they run at the ordinary priority |
 
 ### Looking into the picture
 
@@ -399,13 +426,22 @@ on a Frame yet):
 - `src/core/vr/openxr_host.cpp`: builds on Linux (the Windows sound-device lookup is Windows
   only; Linux runtimes get the file-descriptor and dma-buf Vulkan extensions); the headset's
   sound is the system's default, or `SHADPS4_XR_AUDIO_OUTPUT` / `SHADPS4_XR_AUDIO_INPUT`;
-  `SHADPS4_XR_REFRESH_RATE` asks for a display rate through `XR_FB_display_refresh_rate`; the
+  `SHADPS4_XR_REFRESH_RATE` asks for a display rate through `XR_FB_display_refresh_rate` where
+  the runtime offers more than one (SteamVR's single 72 Hz is not asked for, see "Display
+  rate"); the
   extensions the runtime offers are logged; with foveation, the gaze of
   `XR_EXT_eye_gaze_interaction` goes to the renderer (`src/core/vr/eye_gaze.h`), next to the
   title's field of view (`vr_runtime.cpp`).
 - `src/core/address_space.cpp`: the Frame lays the console's address space out the way the
   Quest build does (at the console's own addresses, below and around whatever the process has
   mapped already: FEX does not offset addresses, and SteamVR's libraries are in the process).
+- `src/core/guest_cpu/guest_watchdog.cpp`: the priorities `SHADPS4_THREAD_NICE` gives the
+  emulator's busiest threads (the game's main thread, the GPU's command thread, the sound, the
+  threads that keep time with the display; the launcher sets them) are asked of RealtimeKit
+  through SDL where the system refuses them to the program itself, as SteamOS does: before,
+  those threads ran at the ordinary priority next to SteamVR's and the system's. RealtimeKit
+  grants nothing below -15 and only so many requests a while, so a refused thread is asked for
+  again for half a minute. `SHADPS4_THREAD_NICE=none` in the launch options leaves them alone.
 - `vk_presenter.cpp`: without a window (as on the Frame) the window's look at the eyes' pictures
   is no longer drawn and presented every frame for nobody (`SHADPS4_VR_WINDOW_FRAME=1` keeps
   it); the picture dumps.
@@ -444,10 +480,12 @@ AHardwareBuffer, an Android sandbox for the emulator), none of which there is on
 
 ## Open questions
 
-- **A higher display rate.** SteamVR on the Frame (2.18.2) offers programs only 72 Hz, so the
-  game runs at 36 frames a second. At 90 or 120 Hz it could have 45 or 40; whether the game
-  keeps that is another question: under FEX it would run at about 60% of its speed if left to
-  itself, so the processor, not the GPU, is what limits the frame rate.
+- **A higher display rate.** SteamVR on the Frame offers programs only 72 Hz, but runs the
+  display at the rate set for the game (see "Display rate"). At 90 Hz the title screen runs at
+  45 frames a second; whether the levels keep 22.2 ms a frame, or fall to 30 (where 120 Hz,
+  with its 40, would be the better rate), is not measured yet: under FEX the game would run at
+  about 60% of its speed if left to itself, so the processor, not the GPU, may be what limits
+  the frame rate.
 - **The Frame's own controller profile.** The runtime offers
   `XR_VALVE_frame_controller_interaction`; the emulator binds the Touch and Index profiles,
   which the Frame's controllers answer to. Binding the Frame's own would give its extra

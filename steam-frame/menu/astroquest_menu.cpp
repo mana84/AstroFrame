@@ -103,7 +103,7 @@ std::vector<Item> MakeItems() {
          "0.6", "How much every frame of the game is sharpened"},
         {"refresh_rate", "Display refresh rate",
          {{"72", "72 Hz"}, {"90", "90 Hz"}, {"120", "120 Hz"}}, "90",
-         "Where SteamVR lets a program choose (it offers 72 Hz for now)"},
+         "Where the runtime offers a choice; on the Frame, set it in SteamVR"},
         {"overlay", "Debug overlay", {{"0", "Off"}, {"1", "On"}}, "0",
          "Frame rate, picture size, GPU load and the gaze over the picture"},
         {"foveation_colors", "Foveation in colour", {{"0", "Off"}, {"1", "On"}}, "0",

@@ -863,6 +863,14 @@ struct OpenXrHost::Impl {
         std::vector<float> rates(count);
         enumerate(session, count, &count, rates.data());
         rates.resize(count);
+        // A single rate leaves nothing to choose, and asking for it could only undo another
+        // one: SteamVR on the Frame lists 72 Hz alone even while the display runs at the rate
+        // set for the application in SteamVR (preferredRefreshRate in its steam.app section).
+        if (rates.size() == 1) {
+            LOG_INFO(Core_Vr, "{} offers only {:.0f} Hz: the display rate is left to it",
+                     runtime_name, rates[0]);
+            return;
+        }
         const float chosen = *std::ranges::min_element(rates, [&](float a, float b) {
             return std::abs(a - wanted) < std::abs(b - wanted);
         });
